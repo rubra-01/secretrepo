@@ -57,6 +57,7 @@
   },
   "dependencies": {
     "expo-camera": "^17.0.10",
+    "expo-image-manipulator": "^55.0.16",
     "socket.io-client": "^4.8.3"
   }
 }

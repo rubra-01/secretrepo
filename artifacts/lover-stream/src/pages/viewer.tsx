@@ -28,9 +28,17 @@ export default function Viewer() {
     const socket = io({
       path: "/api/socket.io",
       transports: ["polling", "websocket"],
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      reconnectionAttempts: Infinity,
     });
     socketRef.current = socket;
-    socket.emit("join-as-receiver");
+
+    // Emit join-as-receiver inside connect event — not before connection is established
+    const joinAsReceiver = () => socket.emit("join-as-receiver");
+    socket.on("connect", joinAsReceiver);
+    socket.on("reconnect", joinAsReceiver);
 
     socket.on("joined-as-receiver", ({ status }: { status: StreamStatus }) => {
       setStreamStatus(status);

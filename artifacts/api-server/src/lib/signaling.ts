@@ -42,6 +42,7 @@ export function applyStreamControl(action: "stop" | "resume") {
 export function createSignalingServer(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
     path: "/api/socket.io",
+    maxHttpBufferSize: 10 * 1024 * 1024, // 10 MB — accommodate large JPEG frames
     cors: {
       origin: "*",
       methods: ["GET", "POST"],
@@ -101,8 +102,20 @@ export function createSignalingServer(httpServer: HttpServer): Server {
       }
     });
 
+    let frameCount = 0;
     socket.on("frame", (payload: { data: string }) => {
-      if (socket.id === room.senderSocketId && room.receiverSocketId && room.state === "streaming") {
+      const isSender = socket.id === room.senderSocketId;
+      frameCount++;
+      if (frameCount % 20 === 1) {
+        logger.info({
+          frameCount,
+          isSender,
+          hasReceiver: !!room.receiverSocketId,
+          state: room.state,
+          payloadKb: Math.round(payload.data.length / 1024),
+        }, "Frame relay status");
+      }
+      if (isSender && room.receiverSocketId && room.state === "streaming") {
         io.to(room.receiverSocketId).emit("frame", payload);
       }
     });

@@ -1,4 +1,5 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
+import * as ImageManipulator from "expo-image-manipulator";
 import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,13 +16,17 @@ if (DOMAIN) setBaseUrl(`https://${DOMAIN}`);
 export default function StreamingScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [streamState, setStreamState] = useState<StreamState>("offline");
+  const [cameraReady, setCameraReady] = useState(false);
+
   const cameraRef = useRef<CameraView>(null);
   const socketRef = useRef<Socket | null>(null);
   const captureIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isCapturingRef = useRef(false);
+  const shouldStreamRef = useRef(false); // tracks intent, survives re-renders
   const insets = useSafeAreaInsets();
 
   const stopCapture = useCallback(() => {
+    shouldStreamRef.current = false;
     if (captureIntervalRef.current) {
       clearInterval(captureIntervalRef.current);
       captureIntervalRef.current = null;
@@ -29,76 +34,130 @@ export default function StreamingScreen() {
   }, []);
 
   const startCapture = useCallback(() => {
-    stopCapture();
+    shouldStreamRef.current = true;
+    if (captureIntervalRef.current) return; // already running
+
     captureIntervalRef.current = setInterval(async () => {
-      if (isCapturingRef.current || !cameraRef.current) return;
-      if (!socketRef.current?.connected) return;
+      if (
+        isCapturingRef.current ||
+        !cameraRef.current ||
+        !socketRef.current?.connected ||
+        !shouldStreamRef.current
+      ) {
+        return;
+      }
       isCapturingRef.current = true;
       try {
+        // Take picture at native resolution first
         const photo = await cameraRef.current.takePictureAsync({
-          base64: true,
-          quality: 0.15,
+          quality: 1,
+          base64: false,
           exif: false,
-          skipProcessing: true,
         });
-        if (photo?.base64) {
-          socketRef.current.emit("frame", { data: photo.base64 });
+
+        if (!photo?.uri) return;
+
+        // Resize to 320px wide + compress heavily → ~10–30 KB per frame
+        const resized = await ImageManipulator.manipulateAsync(
+          photo.uri,
+          [{ resize: { width: 320 } }],
+          {
+            format: ImageManipulator.SaveFormat.JPEG,
+            base64: true,
+            compress: 0.35,
+          }
+        );
+
+        if (resized.base64 && socketRef.current?.connected) {
+          socketRef.current.emit("frame", { data: resized.base64 });
         }
       } catch {
-        // silent
+        // ignore individual capture errors
       } finally {
         isCapturingRef.current = false;
       }
-    }, 200);
-  }, [stopCapture]);
+    }, 250); // ~4 fps — balanced for quality and latency
+  }, []);
+
+  // When camera becomes ready AND socket says to stream, begin capture
+  useEffect(() => {
+    if (cameraReady && shouldStreamRef.current) {
+      startCapture();
+    }
+  }, [cameraReady, startCapture]);
 
   useEffect(() => {
-    if (!permission?.granted) return;
+    if (!permission?.granted || !DOMAIN) return;
 
-    const baseUrl = DOMAIN ? `https://${DOMAIN}` : "";
-    if (!baseUrl) return;
+    const baseUrl = `https://${DOMAIN}`;
 
-    setStreamState("connecting");
+    const connect = () => {
+      const socket: Socket = io(baseUrl, {
+        path: "/api/socket.io",
+        transports: ["polling", "websocket"],
+        reconnection: true,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 5000,
+        reconnectionAttempts: Infinity,
+      });
+      socketRef.current = socket;
 
-    const socket: Socket = io(baseUrl, {
-      path: "/api/socket.io",
-      transports: ["polling", "websocket"],
-    });
-    socketRef.current = socket;
+      socket.on("connect", () => {
+        setStreamState("connecting");
+        socket.emit("join-as-sender");
+      });
 
-    socket.on("connect", () => {
-      socket.emit("join-as-sender");
-    });
-
-    socket.on("joined-as-sender", () => {
-      setStreamState("streaming");
-      startCapture();
-    });
-
-    socket.on("receiver-ready", () => {
-      startCapture();
-    });
-
-    socket.on("stream-control", ({ action }: { action: "stop" | "resume" }) => {
-      if (action === "stop") {
-        setStreamState("paused");
-        stopCapture();
-      } else {
+      socket.on("joined-as-sender", () => {
         setStreamState("streaming");
-        startCapture();
-      }
-    });
+        if (cameraReady) {
+          startCapture();
+        } else {
+          // signal intent — startCapture fires once cameraReady becomes true
+          shouldStreamRef.current = true;
+        }
+      });
 
-    socket.on("disconnect", () => {
-      setStreamState("offline");
-      stopCapture();
-    });
+      socket.on("receiver-ready", () => {
+        if (shouldStreamRef.current) startCapture();
+      });
+
+      socket.on("stream-control", ({ action }: { action: "stop" | "resume" }) => {
+        if (action === "stop") {
+          setStreamState("paused");
+          stopCapture();
+        } else {
+          setStreamState("streaming");
+          if (cameraReady) startCapture();
+          else shouldStreamRef.current = true;
+        }
+      });
+
+      socket.on("connect_error", () => {
+        setStreamState("offline");
+      });
+
+      socket.on("disconnect", (reason) => {
+        setStreamState("offline");
+        stopCapture();
+        // socket.io reconnection handles re-dialing automatically
+        if (reason === "io server disconnect") {
+          // server forced disconnect — reconnect manually
+          socket.connect();
+        }
+      });
+
+      socket.on("reconnect", () => {
+        socket.emit("join-as-sender");
+      });
+    };
+
+    connect();
 
     return () => {
       stopCapture();
-      socket.disconnect();
+      socketRef.current?.disconnect();
     };
-  }, [permission?.granted, startCapture, stopCapture]);
+  }, [permission?.granted, cameraReady, startCapture, stopCapture]);
 
   if (!permission) {
     return <View style={styles.container} />;
@@ -107,21 +166,18 @@ export default function StreamingScreen() {
   if (!permission.granted) {
     return (
       <View style={styles.container}>
-        <LinearGradient
-          colors={["#080202", "#120404"]}
-          style={StyleSheet.absoluteFill}
-        />
-        <View style={[styles.permissionBox, { paddingTop: insets.top + 60 }]}>
-          <View style={styles.heartOrb} />
+        <LinearGradient colors={["#080202", "#120404"]} style={StyleSheet.absoluteFill} />
+        <View style={[styles.center, { paddingTop: insets.top + 60 }]}>
+          <View style={styles.orb} />
           <Text style={styles.permTitle}>Allow Camera</Text>
           <Text style={styles.permText}>
             Whisper streams your camera to your partner. No preview is shown on your screen.
           </Text>
           <Pressable
             onPress={requestPermission}
-            style={({ pressed }) => [styles.permBtn, pressed && { opacity: 0.75 }]}
+            style={({ pressed }) => [styles.btn, pressed && { opacity: 0.75 }]}
           >
-            <Text style={styles.permBtnText}>Allow</Text>
+            <Text style={styles.btnText}>Allow</Text>
           </Pressable>
         </View>
       </View>
@@ -142,20 +198,21 @@ export default function StreamingScreen() {
       <StatusBar style="light" hidden />
 
       {/*
-        Camera is mounted here so it can capture frames via takePictureAsync.
-        The solid black overlay placed after it completely hides the preview.
+        CameraView must be mounted for takePictureAsync to work.
+        The solid cover placed after it hides the preview entirely.
       */}
       <CameraView
         ref={cameraRef}
         style={StyleSheet.absoluteFill}
         facing="front"
         mode="picture"
+        onCameraReady={() => setCameraReady(true)}
       />
 
-      {/* Solid cover — hides the camera preview entirely */}
+      {/* Solid cover — hides camera preview */}
       <View style={[StyleSheet.absoluteFill, styles.cover]} pointerEvents="none" />
 
-      {/* Subtle pulsing dot to show stream is alive */}
+      {/* Minimal status dot */}
       <View style={[styles.dotWrap, { top: insets.top + 16 }]}>
         <View style={[styles.dot, { backgroundColor: dotColor }]} />
       </View>
@@ -164,32 +221,12 @@ export default function StreamingScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#080202",
-  },
-  cover: {
-    backgroundColor: "#080202",
-  },
-  dotWrap: {
-    position: "absolute",
-    left: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    opacity: 0.6,
-  },
-  permissionBox: {
-    flex: 1,
-    alignItems: "center",
-    paddingHorizontal: 44,
-    gap: 16,
-  },
-  heartOrb: {
+  container: { flex: 1, backgroundColor: "#080202" },
+  cover: { backgroundColor: "#080202" },
+  center: { flex: 1, alignItems: "center", paddingHorizontal: 44, gap: 16 },
+  dotWrap: { position: "absolute", left: 20 },
+  dot: { width: 6, height: 6, borderRadius: 3, opacity: 0.55 },
+  orb: {
     width: 52,
     height: 52,
     borderRadius: 26,
@@ -211,14 +248,14 @@ const styles = StyleSheet.create({
     textAlign: "center",
     lineHeight: 21,
   },
-  permBtn: {
+  btn: {
     marginTop: 10,
     backgroundColor: "#7a1528",
     paddingHorizontal: 40,
     paddingVertical: 13,
     borderRadius: 12,
   },
-  permBtnText: {
+  btnText: {
     color: "#fff",
     fontSize: 15,
     fontFamily: "Inter_600SemiBold",
