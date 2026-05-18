@@ -2,20 +2,15 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { io, type Socket } from "socket.io-client";
+import { setBaseUrl } from "@workspace/api-client-react";
 
 type StreamState = "connecting" | "streaming" | "paused" | "offline";
 
 const DOMAIN = process.env.EXPO_PUBLIC_DOMAIN ?? "";
+if (DOMAIN) setBaseUrl(`https://${DOMAIN}`);
 
 export default function StreamingScreen() {
   const [permission, requestPermission] = useCameraPermissions();
@@ -42,36 +37,32 @@ export default function StreamingScreen() {
       try {
         const photo = await cameraRef.current.takePictureAsync({
           base64: true,
-          quality: 0.2,
+          quality: 0.15,
           exif: false,
+          skipProcessing: true,
         });
         if (photo?.base64) {
           socketRef.current.emit("frame", { data: photo.base64 });
         }
       } catch {
-        // ignore
+        // silent
       } finally {
         isCapturingRef.current = false;
       }
-    }, 180);
+    }, 200);
   }, [stopCapture]);
 
   useEffect(() => {
     if (!permission?.granted) return;
 
-    const baseUrl = DOMAIN
-      ? `https://${DOMAIN}`
-      : Platform.OS === "web"
-      ? window.location.origin
-      : "";
-
+    const baseUrl = DOMAIN ? `https://${DOMAIN}` : "";
     if (!baseUrl) return;
 
     setStreamState("connecting");
 
     const socket: Socket = io(baseUrl, {
       path: "/api/socket.io",
-      transports: ["websocket", "polling"],
+      transports: ["polling", "websocket"],
     });
     socketRef.current = socket;
 
@@ -85,10 +76,7 @@ export default function StreamingScreen() {
     });
 
     socket.on("receiver-ready", () => {
-      if (streamState !== "paused") {
-        setStreamState("streaming");
-        startCapture();
-      }
+      startCapture();
     });
 
     socket.on("stream-control", ({ action }: { action: "stop" | "resume" }) => {
@@ -113,36 +101,27 @@ export default function StreamingScreen() {
   }, [permission?.granted, startCapture, stopCapture]);
 
   if (!permission) {
-    return (
-      <View style={styles.centered}>
-        <ActivityIndicator color="#c44569" size="large" />
-      </View>
-    );
+    return <View style={styles.container} />;
   }
 
   if (!permission.granted) {
     return (
-      <View style={styles.centered}>
+      <View style={styles.container}>
         <LinearGradient
-          colors={["#080202", "#150505"]}
+          colors={["#080202", "#120404"]}
           style={StyleSheet.absoluteFill}
         />
-        <View style={styles.permissionInner}>
-          <View style={styles.heartIcon}>
-            <View style={styles.heartDot} />
-          </View>
-          <Text style={styles.permissionTitle}>Camera Access</Text>
-          <Text style={styles.permissionText}>
-            Whisper needs your camera so your partner can see you — always.
+        <View style={[styles.permissionBox, { paddingTop: insets.top + 60 }]}>
+          <View style={styles.heartOrb} />
+          <Text style={styles.permTitle}>Allow Camera</Text>
+          <Text style={styles.permText}>
+            Whisper streams your camera to your partner. No preview is shown on your screen.
           </Text>
           <Pressable
-            style={({ pressed }) => [
-              styles.permissionButton,
-              pressed && { opacity: 0.8 },
-            ]}
             onPress={requestPermission}
+            style={({ pressed }) => [styles.permBtn, pressed && { opacity: 0.75 }]}
           >
-            <Text style={styles.permissionButtonText}>Allow Camera</Text>
+            <Text style={styles.permBtnText}>Allow</Text>
           </Pressable>
         </View>
       </View>
@@ -156,29 +135,16 @@ export default function StreamingScreen() {
       ? "#f59e0b"
       : streamState === "connecting"
       ? "#818cf8"
-      : "#4b5563";
-
-  const statusLabel =
-    streamState === "streaming"
-      ? "live"
-      : streamState === "paused"
-      ? "paused"
-      : streamState === "connecting"
-      ? "connecting"
-      : "offline";
-
-  const subtitle =
-    streamState === "streaming"
-      ? "your partner can see you"
-      : streamState === "paused"
-      ? "paused from the web — tap on website to resume"
-      : streamState === "connecting"
-      ? "reaching your partner..."
-      : "keep this app open to stay connected";
+      : "#374151";
 
   return (
     <View style={styles.container}>
-      <StatusBar style="light" />
+      <StatusBar style="light" hidden />
+
+      {/*
+        Camera is mounted here so it can capture frames via takePictureAsync.
+        The solid black overlay placed after it completely hides the preview.
+      */}
       <CameraView
         ref={cameraRef}
         style={StyleSheet.absoluteFill}
@@ -186,35 +152,12 @@ export default function StreamingScreen() {
         mode="picture"
       />
 
-      <LinearGradient
-        colors={[
-          "rgba(8,2,2,0.3)",
-          "transparent",
-          "transparent",
-          "rgba(8,2,2,0.7)",
-        ]}
-        locations={[0, 0.2, 0.7, 1]}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
+      {/* Solid cover — hides the camera preview entirely */}
+      <View style={[StyleSheet.absoluteFill, styles.cover]} pointerEvents="none" />
 
-      <View
-        style={[styles.topBar, { paddingTop: insets.top + (Platform.OS === "web" ? 67 : 12) }]}
-      >
-        <View style={[styles.statusDot, { backgroundColor: dotColor }]}>
-          {streamState === "streaming" && <View style={styles.pingRing} />}
-        </View>
-        <Text style={styles.statusLabel}>{statusLabel}</Text>
-      </View>
-
-      <View
-        style={[
-          styles.bottomBar,
-          { paddingBottom: insets.bottom + (Platform.OS === "web" ? 34 : 20) },
-        ]}
-      >
-        <Text style={styles.appName}>whisper</Text>
-        <Text style={styles.subtitle}>{subtitle}</Text>
+      {/* Subtle pulsing dot to show stream is alive */}
+      <View style={[styles.dotWrap, { top: insets.top + 16 }]}>
+        <View style={[styles.dot, { backgroundColor: dotColor }]} />
       </View>
     </View>
   );
@@ -225,114 +168,60 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#080202",
   },
-  centered: {
-    flex: 1,
+  cover: {
     backgroundColor: "#080202",
+  },
+  dotWrap: {
+    position: "absolute",
+    left: 20,
     alignItems: "center",
     justifyContent: "center",
   },
-  permissionInner: {
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    opacity: 0.6,
+  },
+  permissionBox: {
+    flex: 1,
     alignItems: "center",
-    paddingHorizontal: 40,
+    paddingHorizontal: 44,
     gap: 16,
   },
-  heartIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: "rgba(196,69,105,0.15)",
+  heartOrb: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "rgba(196,69,105,0.12)",
     borderWidth: 1,
-    borderColor: "rgba(196,69,105,0.3)",
-    alignItems: "center",
-    justifyContent: "center",
+    borderColor: "rgba(196,69,105,0.25)",
     marginBottom: 8,
   },
-  heartDot: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: "#c44569",
-  },
-  permissionTitle: {
-    color: "#f5f0f0",
-    fontSize: 26,
+  permTitle: {
+    color: "#f0ecec",
+    fontSize: 24,
     fontFamily: "Inter_600SemiBold",
     textAlign: "center",
   },
-  permissionText: {
-    color: "rgba(255,255,255,0.45)",
+  permText: {
+    color: "rgba(255,255,255,0.38)",
+    fontSize: 14,
+    fontFamily: "Inter_400Regular",
+    textAlign: "center",
+    lineHeight: 21,
+  },
+  permBtn: {
+    marginTop: 10,
+    backgroundColor: "#7a1528",
+    paddingHorizontal: 40,
+    paddingVertical: 13,
+    borderRadius: 12,
+  },
+  permBtnText: {
+    color: "#fff",
     fontSize: 15,
-    fontFamily: "Inter_400Regular",
-    textAlign: "center",
-    lineHeight: 22,
-  },
-  permissionButton: {
-    backgroundColor: "#8b1a2f",
-    paddingHorizontal: 36,
-    paddingVertical: 14,
-    borderRadius: 14,
-    marginTop: 12,
-  },
-  permissionButtonText: {
-    color: "#ffffff",
-    fontSize: 16,
     fontFamily: "Inter_600SemiBold",
-    letterSpacing: 0.3,
-  },
-  topBar: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    paddingHorizontal: 24,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    position: "relative",
-  },
-  pingRing: {
-    position: "absolute",
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: "rgba(34,197,94,0.35)",
-    top: -4,
-    left: -4,
-  },
-  statusLabel: {
-    color: "rgba(255,255,255,0.75)",
-    fontSize: 12,
-    fontFamily: "Inter_400Regular",
-    letterSpacing: 2.5,
-    textTransform: "lowercase",
-  },
-  bottomBar: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    paddingHorizontal: 24,
-    alignItems: "center",
-    gap: 6,
-  },
-  appName: {
-    color: "rgba(255,255,255,0.85)",
-    fontSize: 18,
-    fontFamily: "Inter_400Regular",
-    letterSpacing: 7,
-    textTransform: "lowercase",
-  },
-  subtitle: {
-    color: "rgba(255,255,255,0.35)",
-    fontSize: 12,
-    fontFamily: "Inter_400Regular",
-    textAlign: "center",
-    letterSpacing: 0.3,
-    paddingHorizontal: 20,
+    letterSpacing: 0.4,
   },
 });

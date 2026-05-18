@@ -12,20 +12,23 @@ export default function Viewer() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const socketRef = useRef<Socket | null>(null);
-  const [streamMode, setStreamMode] = useState<StreamMode>("idle");
+  const streamModeRef = useRef<StreamMode>("idle");
 
+  const [streamMode, setStreamMode] = useState<StreamMode>("idle");
   const [streamStatus, setStreamStatus] = useState<StreamStatus>({
     state: "offline",
     connectedAt: null,
     pausedAt: null,
   });
-
   const [connectedTime, setConnectedTime] = useState<number>(0);
 
   const controlMutation = useControlStream();
 
   useEffect(() => {
-    const socket = io({ path: "/api/socket.io" });
+    const socket = io({
+      path: "/api/socket.io",
+      transports: ["polling", "websocket"],
+    });
     socketRef.current = socket;
     socket.emit("join-as-receiver");
 
@@ -41,18 +44,25 @@ export default function Viewer() {
       setStreamStatus(status);
     });
 
-    // Frame-based streaming (from Expo Go / React Native app)
+    // Frame-based streaming (Expo Go / React Native)
     socket.on("frame", ({ data }: { data: string }) => {
-      setStreamMode("frames");
-      setStreamStatus((prev) => ({ ...prev, state: "streaming" }));
-      if (imgRef.current) {
-        imgRef.current.src = `data:image/jpeg;base64,${data}`;
+      if (!imgRef.current) return;
+
+      // Update src directly — fast, no React re-render on every frame
+      imgRef.current.src = `data:image/jpeg;base64,${data}`;
+
+      // Only call setState once (first frame) to make the img visible via className
+      if (streamModeRef.current !== "frames") {
+        streamModeRef.current = "frames";
+        setStreamMode("frames");
       }
     });
 
-    // WebRTC-based streaming (from native builds with react-native-webrtc)
+    // WebRTC-based streaming (native builds)
     socket.on("offer", async ({ sdp }: { sdp: RTCSessionDescriptionInit }) => {
+      streamModeRef.current = "webrtc";
       setStreamMode("webrtc");
+
       const pc = new RTCPeerConnection({
         iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
       });
@@ -80,7 +90,12 @@ export default function Viewer() {
 
     socket.on("disconnect", () => {
       setStreamStatus({ state: "offline", connectedAt: null, pausedAt: null });
+      streamModeRef.current = "idle";
       setStreamMode("idle");
+      if (imgRef.current) {
+        imgRef.current.style.opacity = "0";
+        imgRef.current.src = "";
+      }
     });
 
     return () => {
@@ -124,79 +139,72 @@ export default function Viewer() {
   };
 
   return (
-    <div
-      data-testid="viewer-container"
-      className="relative min-h-screen w-full bg-background overflow-hidden flex items-center justify-center"
-    >
-      {/* Warm vignette overlay */}
+    <div className="relative min-h-screen w-full bg-background overflow-hidden flex items-center justify-center">
+      {/* Warm vignette */}
       <div
         className="absolute inset-0 pointer-events-none z-10"
         style={{
           background:
-            "radial-gradient(ellipse at center, transparent 40%, rgba(8,2,2,0.75) 100%)",
+            "radial-gradient(ellipse at center, transparent 35%, rgba(8,2,2,0.8) 100%)",
         }}
       />
 
-      {/* Frame-based video (from Expo / React Native) */}
+      {/*
+        Frame-based image — src updated imperatively per frame (no re-render),
+        visibility driven by React state (one re-render on first frame only).
+      */}
       <img
         ref={imgRef}
-        alt="Live stream"
-        data-testid="frame-display"
-        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ${
+        alt=""
+        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${
           streamMode === "frames" && streamStatus.state === "streaming"
             ? "opacity-100"
             : streamMode === "frames" && streamStatus.state === "paused"
-            ? "opacity-25 blur-sm"
+            ? "opacity-20 blur-sm"
             : "opacity-0"
         }`}
       />
 
-      {/* WebRTC video (from native builds) */}
+      {/* WebRTC video (native builds) */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
-        data-testid="webrtc-video"
         className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ${
           streamMode === "webrtc" && streamStatus.state === "streaming"
             ? "opacity-100"
-            : streamMode === "webrtc" && streamStatus.state === "paused"
-            ? "opacity-25 blur-sm"
             : "opacity-0"
         }`}
       />
 
-      {/* Offline overlay */}
+      {/* Offline state */}
       {streamStatus.state === "offline" && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center text-center animate-in fade-in duration-1000">
-          <div className="w-3 h-3 rounded-full bg-muted-foreground/40 mb-6" />
-          <p className="text-lg text-muted-foreground font-light tracking-[0.3em] lowercase font-serif italic">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 animate-in fade-in duration-1000">
+          <div className="w-2.5 h-2.5 rounded-full bg-muted-foreground/30" />
+          <p className="text-base text-muted-foreground/50 font-light tracking-[0.35em] lowercase font-serif italic">
             waiting
           </p>
-          <p className="text-sm text-muted-foreground/40 mt-3 tracking-wide">
-            open the Whisper app on the phone
+          <p className="text-xs text-muted-foreground/25 tracking-wide">
+            open Whisper on the phone
           </p>
         </div>
       )}
 
-      {/* Paused overlay */}
+      {/* Paused state */}
       {streamStatus.state === "paused" && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center text-center animate-in fade-in duration-700">
-          <div className="w-3 h-3 rounded-full bg-amber-500/60 mb-6 shadow-[0_0_18px_rgba(245,158,11,0.4)]" />
-          <p className="text-lg text-foreground/60 font-light tracking-[0.3em] lowercase font-serif italic">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 animate-in fade-in duration-700">
+          <div className="w-2.5 h-2.5 rounded-full bg-amber-500/50 shadow-[0_0_14px_rgba(245,158,11,0.35)]" />
+          <p className="text-base text-foreground/50 font-light tracking-[0.35em] lowercase font-serif italic">
             paused
           </p>
         </div>
       )}
 
-      {/* Status dot + timer — top left */}
-      <div
-        data-testid="status-bar"
-        className="absolute top-8 left-8 z-30 flex items-center gap-3 opacity-40 hover:opacity-100 transition-opacity duration-500"
-      >
+      {/* Status dot + uptime — top left */}
+      <div className="absolute top-7 left-7 z-30 flex items-center gap-2.5 opacity-30 hover:opacity-90 transition-opacity duration-500">
         <div className="relative flex items-center justify-center">
           {streamStatus.state === "streaming" && (
-            <div className="absolute w-4 h-4 rounded-full bg-green-500/40 animate-ping" />
+            <div className="absolute w-3.5 h-3.5 rounded-full bg-green-500/40 animate-ping" />
           )}
           <div
             className={`w-2 h-2 rounded-full ${
@@ -204,29 +212,22 @@ export default function Viewer() {
                 ? "bg-green-500"
                 : streamStatus.state === "paused"
                 ? "bg-amber-500"
-                : "bg-muted-foreground/50"
+                : "bg-muted-foreground/40"
             }`}
           />
         </div>
         {streamStatus.state === "streaming" && connectedTime > 0 && (
-          <span
-            data-testid="uptime-display"
-            className="font-mono text-xs tracking-[0.2em] text-foreground/60"
-          >
+          <span className="font-mono text-[11px] tracking-[0.2em] text-foreground/60">
             {formatUptime(connectedTime)}
           </span>
         )}
       </div>
 
-      {/* Controls — bottom center, visible on hover */}
+      {/* Hover-reveal controls — bottom center */}
       {streamStatus.state !== "offline" && (
-        <div
-          data-testid="controls-bar"
-          className="absolute bottom-10 left-1/2 -translate-x-1/2 z-30 flex items-center gap-4 px-5 py-2.5 rounded-full bg-black/35 backdrop-blur-md border border-white/[0.06] opacity-0 hover:opacity-100 transition-opacity duration-500"
-        >
+        <div className="absolute bottom-10 left-1/2 -translate-x-1/2 z-30 flex items-center gap-4 px-5 py-2.5 rounded-full bg-black/35 backdrop-blur-md border border-white/[0.06] opacity-0 hover:opacity-100 transition-opacity duration-500">
           {streamStatus.state === "streaming" ? (
             <Button
-              data-testid="button-pause"
               variant="ghost"
               size="icon"
               className="text-foreground/60 hover:text-primary hover:bg-primary/10 rounded-full w-11 h-11 transition-colors"
@@ -237,7 +238,6 @@ export default function Viewer() {
             </Button>
           ) : (
             <Button
-              data-testid="button-resume"
               variant="ghost"
               size="icon"
               className="text-foreground/60 hover:text-primary hover:bg-primary/10 rounded-full w-11 h-11 transition-colors"
