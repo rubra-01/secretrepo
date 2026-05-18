@@ -7,7 +7,7 @@
     "icon": "./assets/images/icon.png",
     "scheme": "whisper-app",
     "userInterfaceStyle": "dark",
-    "newArchEnabled": true,
+    "newArchEnabled": false,
     "splash": {
       "image": "./assets/images/icon.png",
       "resizeMode": "contain",
@@ -15,6 +15,7 @@
     },
     "ios": {
       "supportsTablet": false,
+      "bundleIdentifier": "com.whisper.lover",
       "infoPlist": {
         "NSCameraUsageDescription": "Whisper uses your camera to share your presence with your partner.",
         "NSMicrophoneUsageDescription": "Whisper uses your microphone to share audio with your partner.",
@@ -22,9 +23,13 @@
       }
     },
     "android": {
+      "package": "com.whisper.lover",
       "permissions": [
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECORD_AUDIO",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/icon.png",
@@ -42,19 +47,11 @@
         }
       ],
       "expo-font",
-      "expo-web-browser",
-      [
-        "expo-camera",
-        {
-          "cameraPermission": "Whisper uses your camera to share your presence with your partner.",
-          "microphonePermission": "Whisper uses your microphone to share audio with your partner.",
-          "recordAudioAndroid": true
-        }
-      ]
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,
-      "reactCompiler": true
+      "reactCompiler": false
     }
   }
 }
