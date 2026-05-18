@@ -31,16 +31,19 @@ A always-on, one-way video connection app for two lovers. The mobile sender auto
 
 ## Architecture decisions
 
-- **Frame streaming over socket.io** (not WebRTC) for the Expo Go mobile app — expo-camera captures JPEG frames (~6fps) and emits them via socket.io. This works in Expo Go without any native module compilation.
-- **Dual stream mode** in the web viewer — handles both socket.io frame streaming (from Expo Go) and WebRTC (for future native builds). The viewer switches mode automatically when the first signal type arrives.
+- **Two streaming paths**: (1) WebRTC via `/send` browser page — real-time video + audio, best quality; (2) JPEG frame relay over socket.io — Expo Go fallback at ~8fps, 640px wide.
+- **Dual stream mode** in the web viewer — switches automatically based on which signal type arrives first: `offer` event → WebRTC mode; `frame` event → JPEG mode.
+- **WebRTC signaling via socket.io** — sender creates offer → server relays to receiver → answer + ICE candidates exchanged → direct peer connection established.
 - **In-memory room state** — a single `StreamRoom` object on the API server tracks sender/receiver socket IDs and stream state. No database needed.
 - **Single reverse proxy at `/api`** — socket.io path is `/api/socket.io`, REST routes live under `/api/stream/*`. All traffic routes through the Replit shared proxy.
-- **Pause/resume** — web viewer emits `control` event, server sets room state and relays `stream-control` to mobile app, which stops/starts the frame capture interval.
+- **Pause/resume** — web viewer emits `control` event, server sets room state and relays `stream-control` to sender, which stops/starts capture.
+- **Audio** — only available in WebRTC mode (`/send` page). Viewer starts muted (browser autoplay policy); unmute button appears at bottom controls when WebRTC is active.
 
 ## Product
 
-- **Mobile (Whisper app)**: Open the app → grants camera permission → auto-connects to server → starts streaming JPEG frames via socket.io → green "live" indicator confirms connection
-- **Web (Lover Stream)**: Visit `/` in a browser → connects via socket.io → displays the live stream full-screen → hover bottom of screen to reveal Pause/Resume button → a subtle status dot + uptime timer in top-left corner
+- **Mobile sender option 1 — High quality (WebRTC)**: Open `<your-domain>/send` in Safari/Chrome on the phone → tap "tap to begin" → grant camera + mic → streams HD video + audio via WebRTC → green dot + "live" when connected.
+- **Mobile sender option 2 — Expo Go (JPEG fallback)**: Open the Expo Go app, scan QR → auto-connects → streams JPEG frames (~8fps, 640px wide) via socket.io → no audio.
+- **Web (Lover Stream)**: Visit `/` in a browser → connects via socket.io → displays the live stream full-screen → hover bottom to reveal Pause/Resume + audio unmute → green dot + HD badge + uptime in top-left when WebRTC active.
 
 ## User preferences
 

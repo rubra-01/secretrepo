@@ -22,7 +22,7 @@ export default function StreamingScreen() {
   const socketRef = useRef<Socket | null>(null);
   const captureIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isCapturingRef = useRef(false);
-  const shouldStreamRef = useRef(false); // tracks intent, survives re-renders
+  const shouldStreamRef = useRef(false);
   const insets = useSafeAreaInsets();
 
   const stopCapture = useCallback(() => {
@@ -35,7 +35,7 @@ export default function StreamingScreen() {
 
   const startCapture = useCallback(() => {
     shouldStreamRef.current = true;
-    if (captureIntervalRef.current) return; // already running
+    if (captureIntervalRef.current) return;
 
     captureIntervalRef.current = setInterval(async () => {
       if (
@@ -43,12 +43,10 @@ export default function StreamingScreen() {
         !cameraRef.current ||
         !socketRef.current?.connected ||
         !shouldStreamRef.current
-      ) {
-        return;
-      }
+      ) return;
+
       isCapturingRef.current = true;
       try {
-        // Take picture at native resolution first
         const photo = await cameraRef.current.takePictureAsync({
           quality: 1,
           base64: false,
@@ -57,14 +55,14 @@ export default function StreamingScreen() {
 
         if (!photo?.uri) return;
 
-        // Resize to 320px wide + compress heavily → ~10–30 KB per frame
+        // Resize to 640px wide, high quality — good balance of quality vs size
         const resized = await ImageManipulator.manipulateAsync(
           photo.uri,
-          [{ resize: { width: 320 } }],
+          [{ resize: { width: 640 } }],
           {
             format: ImageManipulator.SaveFormat.JPEG,
             base64: true,
-            compress: 0.35,
+            compress: 0.7,
           }
         );
 
@@ -72,14 +70,13 @@ export default function StreamingScreen() {
           socketRef.current.emit("frame", { data: resized.base64 });
         }
       } catch {
-        // ignore individual capture errors
+        // ignore
       } finally {
         isCapturingRef.current = false;
       }
-    }, 250); // ~4 fps — balanced for quality and latency
+    }, 120); // ~8 fps
   }, []);
 
-  // When camera becomes ready AND socket says to stream, begin capture
   useEffect(() => {
     if (cameraReady && shouldStreamRef.current) {
       startCapture();
@@ -89,79 +86,59 @@ export default function StreamingScreen() {
   useEffect(() => {
     if (!permission?.granted || !DOMAIN) return;
 
-    const baseUrl = `https://${DOMAIN}`;
+    const socket: Socket = io(`https://${DOMAIN}`, {
+      path: "/api/socket.io",
+      transports: ["polling", "websocket"],
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 8000,
+      reconnectionAttempts: Infinity,
+    });
+    socketRef.current = socket;
 
-    const connect = () => {
-      const socket: Socket = io(baseUrl, {
-        path: "/api/socket.io",
-        transports: ["polling", "websocket"],
-        reconnection: true,
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 5000,
-        reconnectionAttempts: Infinity,
-      });
-      socketRef.current = socket;
-
-      socket.on("connect", () => {
-        setStreamState("connecting");
-        socket.emit("join-as-sender");
-      });
-
-      socket.on("joined-as-sender", () => {
-        setStreamState("streaming");
-        if (cameraReady) {
-          startCapture();
-        } else {
-          // signal intent — startCapture fires once cameraReady becomes true
-          shouldStreamRef.current = true;
-        }
-      });
-
-      socket.on("receiver-ready", () => {
-        if (shouldStreamRef.current) startCapture();
-      });
-
-      socket.on("stream-control", ({ action }: { action: "stop" | "resume" }) => {
-        if (action === "stop") {
-          setStreamState("paused");
-          stopCapture();
-        } else {
-          setStreamState("streaming");
-          if (cameraReady) startCapture();
-          else shouldStreamRef.current = true;
-        }
-      });
-
-      socket.on("connect_error", () => {
-        setStreamState("offline");
-      });
-
-      socket.on("disconnect", (reason) => {
-        setStreamState("offline");
-        stopCapture();
-        // socket.io reconnection handles re-dialing automatically
-        if (reason === "io server disconnect") {
-          // server forced disconnect — reconnect manually
-          socket.connect();
-        }
-      });
-
-      socket.on("reconnect", () => {
-        socket.emit("join-as-sender");
-      });
+    const joinAsSender = () => {
+      setStreamState("connecting");
+      socket.emit("join-as-sender");
     };
 
-    connect();
+    socket.on("connect", joinAsSender);
+    socket.on("reconnect", joinAsSender);
+
+    socket.on("joined-as-sender", () => {
+      setStreamState("streaming");
+      if (cameraReady) startCapture();
+      else shouldStreamRef.current = true;
+    });
+
+    socket.on("receiver-ready", () => {
+      if (shouldStreamRef.current) startCapture();
+    });
+
+    socket.on("stream-control", ({ action }: { action: "stop" | "resume" }) => {
+      if (action === "stop") {
+        setStreamState("paused");
+        stopCapture();
+      } else {
+        setStreamState("streaming");
+        if (cameraReady) startCapture();
+        else shouldStreamRef.current = true;
+      }
+    });
+
+    socket.on("connect_error", () => setStreamState("offline"));
+    socket.on("disconnect", (reason) => {
+      setStreamState("offline");
+      stopCapture();
+      if (reason === "io server disconnect") socket.connect();
+    });
 
     return () => {
       stopCapture();
-      socketRef.current?.disconnect();
+      socket.disconnect();
     };
   }, [permission?.granted, cameraReady, startCapture, stopCapture]);
 
-  if (!permission) {
-    return <View style={styles.container} />;
-  }
+  if (!permission) return <View style={styles.container} />;
 
   if (!permission.granted) {
     return (
@@ -185,22 +162,14 @@ export default function StreamingScreen() {
   }
 
   const dotColor =
-    streamState === "streaming"
-      ? "#22c55e"
-      : streamState === "paused"
-      ? "#f59e0b"
-      : streamState === "connecting"
-      ? "#818cf8"
-      : "#374151";
+    streamState === "streaming" ? "#22c55e" :
+    streamState === "paused" ? "#f59e0b" :
+    streamState === "connecting" ? "#818cf8" :
+    "#374151";
 
   return (
     <View style={styles.container}>
       <StatusBar style="light" hidden />
-
-      {/*
-        CameraView must be mounted for takePictureAsync to work.
-        The solid cover placed after it hides the preview entirely.
-      */}
       <CameraView
         ref={cameraRef}
         style={StyleSheet.absoluteFill}
@@ -208,11 +177,7 @@ export default function StreamingScreen() {
         mode="picture"
         onCameraReady={() => setCameraReady(true)}
       />
-
-      {/* Solid cover — hides camera preview */}
       <View style={[StyleSheet.absoluteFill, styles.cover]} pointerEvents="none" />
-
-      {/* Minimal status dot */}
       <View style={[styles.dotWrap, { top: insets.top + 16 }]}>
         <View style={[styles.dot, { backgroundColor: dotColor }]} />
       </View>
@@ -227,38 +192,12 @@ const styles = StyleSheet.create({
   dotWrap: { position: "absolute", left: 20 },
   dot: { width: 6, height: 6, borderRadius: 3, opacity: 0.55 },
   orb: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 52, height: 52, borderRadius: 26,
     backgroundColor: "rgba(196,69,105,0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(196,69,105,0.25)",
-    marginBottom: 8,
+    borderWidth: 1, borderColor: "rgba(196,69,105,0.25)", marginBottom: 8,
   },
-  permTitle: {
-    color: "#f0ecec",
-    fontSize: 24,
-    fontFamily: "Inter_600SemiBold",
-    textAlign: "center",
-  },
-  permText: {
-    color: "rgba(255,255,255,0.38)",
-    fontSize: 14,
-    fontFamily: "Inter_400Regular",
-    textAlign: "center",
-    lineHeight: 21,
-  },
-  btn: {
-    marginTop: 10,
-    backgroundColor: "#7a1528",
-    paddingHorizontal: 40,
-    paddingVertical: 13,
-    borderRadius: 12,
-  },
-  btnText: {
-    color: "#fff",
-    fontSize: 15,
-    fontFamily: "Inter_600SemiBold",
-    letterSpacing: 0.4,
-  },
+  permTitle: { color: "#f0ecec", fontSize: 24, fontFamily: "Inter_600SemiBold", textAlign: "center" },
+  permText: { color: "rgba(255,255,255,0.38)", fontSize: 14, fontFamily: "Inter_400Regular", textAlign: "center", lineHeight: 21 },
+  btn: { marginTop: 10, backgroundColor: "#7a1528", paddingHorizontal: 40, paddingVertical: 13, borderRadius: 12 },
+  btnText: { color: "#fff", fontSize: 15, fontFamily: "Inter_600SemiBold", letterSpacing: 0.4 },
 });
