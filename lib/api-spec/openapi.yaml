@@ -10,6 +10,8 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: stream
+    description: Stream control operations
 paths:
   /healthz:
     get:
@@ -24,6 +26,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /stream/status:
+    get:
+      operationId: getStreamStatus
+      tags: [stream]
+      summary: Get current stream status
+      description: Returns whether the stream is active, paused, or offline
+      responses:
+        "200":
+          description: Stream status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamStatus"
+  /stream/control:
+    post:
+      operationId: controlStream
+      tags: [stream]
+      summary: Control stream (stop or resume)
+      description: Website viewer can stop or resume the incoming stream
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamControlRequest"
+      responses:
+        "200":
+          description: Control applied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamStatus"
 components:
   schemas:
     HealthStatus:
@@ -33,4 +67,29 @@ components:
           type: string
       required:
         - status
-
+    StreamState:
+      type: string
+      enum: [streaming, paused, offline]
+    StreamStatus:
+      type: object
+      properties:
+        state:
+          $ref: "#/components/schemas/StreamState"
+        connectedAt:
+          type: string
+          format: date-time
+          nullable: true
+        pausedAt:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+        - state
+    StreamControlRequest:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [stop, resume]
+      required:
+        - action

@@ -1,0 +1,8 @@
+uploads = []
+outputs = []
+
+[[generated]]
+id = "rwGbBae_5GKPNXy5vJJlT"
+uri = "file://artifacts/whisper-app/assets/images/icon.png"
+type = "image"
+title = "generated_image"

@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Lover Stream — Web Viewer"
+version = "1.0.0"
+id = "artifacts/lover-stream"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 20726
+
+[services.development]
+run = "pnpm --filter @workspace/lover-stream run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/lover-stream", "run", "build" ]
+publicDir = "artifacts/lover-stream/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "20726"
+BASE_PATH = "/"
