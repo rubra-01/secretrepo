@@ -45,6 +45,65 @@ A always-on, one-way video connection app for two lovers. The mobile sender auto
 - **Mobile sender option 2 — Expo Go (JPEG fallback)**: Open the Expo Go app, scan QR → auto-connects → streams JPEG frames (~8fps, 640px wide) via socket.io → no audio.
 - **Web (Lover Stream)**: Visit `/` in a browser → connects via socket.io → displays the live stream full-screen → hover bottom to reveal Pause/Resume + audio unmute → green dot + HD badge + uptime in top-left when WebRTC active.
 
+## How to build and install the native app on your phone
+
+The app uses `react-native-webrtc` which **cannot run in Expo Go** — it needs a real native build.
+Build it with EAS (Expo's cloud build service — free tier available).
+
+### Step 1 — one-time setup (on your computer)
+```bash
+npm install -g eas-cli        # install the EAS build tool
+eas login                     # sign in or create a free account at expo.dev
+```
+
+### Step 2 — link the project to your Expo account
+Run this from inside `artifacts/whisper-app/`:
+```bash
+eas init                      # creates/links the project on expo.dev
+```
+This adds your `projectId` to `app.json` automatically.
+
+### Step 3 — set the server domain
+Before building, set `EXPO_PUBLIC_DOMAIN` so the app knows which server to connect to.
+- For **testing**: use the Replit dev domain shown in the Expo workflow logs (e.g. `2634605f-...pike.replit.dev`)
+- For **production**: deploy the server first (see Deployment section) and use that domain
+
+Add it to `eas.json` under the build profile:
+```json
+"preview": {
+  "env": { "EXPO_PUBLIC_DOMAIN": "your-domain-here" },
+  ...
+}
+```
+
+### Step 4 — build the Android APK
+```bash
+eas build --platform android --profile preview
+```
+- EAS builds in the cloud (~10–15 min) — no Android Studio needed
+- When done, EAS shows a **download link** for the APK file
+
+### Step 5 — install on your phone
+1. Transfer the APK to your Android phone (AirDrop, Google Drive, USB, email)
+2. Open it on your phone → "Install anyway" if prompted (it's not from Play Store)
+3. Grant camera + microphone permission when asked
+4. App opens → starts streaming immediately via WebRTC HD
+
+### iOS
+Requires an Apple Developer account ($99/year). Build with:
+```bash
+eas build --platform ios --profile preview
+```
+Then install via TestFlight or direct IPA install (Xcode required).
+
+### What the native app does differently from Expo Go
+| Feature | Expo Go | Native build |
+|---|---|---|
+| Video quality | JPEG frames ~8fps | WebRTC HD 720p/30fps |
+| Audio | No | Yes (WebRTC) |
+| Background running | No | Yes (Android foreground service + notification) |
+| Auto-reconnect | Yes | Yes |
+
 ## User preferences
 
 _Populate as you build — explicit user instructions worth remembering across sessions._

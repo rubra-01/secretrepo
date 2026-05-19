@@ -19,7 +19,7 @@
       "infoPlist": {
         "NSCameraUsageDescription": "Whisper uses your camera to share your presence with your partner.",
         "NSMicrophoneUsageDescription": "Whisper uses your microphone to share audio with your partner.",
-        "UIBackgroundModes": ["audio"]
+        "UIBackgroundModes": ["audio", "voip"]
       }
     },
     "android": {
@@ -29,7 +29,11 @@
         "android.permission.RECORD_AUDIO",
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_CAMERA",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.WAKE_LOCK"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/icon.png",

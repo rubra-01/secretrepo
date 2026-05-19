@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
 import {
   RTCPeerConnection,
   RTCIceCandidate,
@@ -7,6 +7,8 @@ import {
   mediaDevices,
   type MediaStream as WebRTCMediaStream,
 } from "react-native-webrtc";
+import BackgroundService from "react-native-background-actions";
+import { useKeepAwake } from "expo-keep-awake";
 import { io, type Socket } from "socket.io-client";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -29,6 +31,42 @@ type IceCandidateInit = {
   sdpMLineIndex: number | null;
 };
 
+// ─── Android foreground service ─────────────────────────────────────────────
+// Keeps the process alive in the background so native WebRTC continues.
+// The task itself does nothing — the real work is in the native layer.
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+const bgTask = async (_data: unknown) => {
+  while (BackgroundService.isRunning()) {
+    await sleep(3000);
+  }
+};
+
+const BG_OPTIONS = {
+  taskName: "WhisperStream",
+  taskTitle: "Whisper",
+  taskDesc: "● Streaming live to your partner",
+  taskIcon: { name: "ic_launcher", type: "mipmap" as const },
+  color: "#7a1528",
+  linkingURI: "whisper-app://",
+  parameters: {},
+};
+
+async function startBgService() {
+  if (Platform.OS !== "android") return;
+  if (!BackgroundService.isRunning()) {
+    await BackgroundService.start(bgTask, BG_OPTIONS);
+  }
+}
+
+async function stopBgService() {
+  if (Platform.OS !== "android") return;
+  if (BackgroundService.isRunning()) {
+    await BackgroundService.stop();
+  }
+}
+// ─────────────────────────────────────────────────────────────────────────────
+
 export default function StreamingScreen() {
   const [status, setStatus] = useState<Status>("starting");
   const [errorMsg, setErrorMsg] = useState("");
@@ -37,31 +75,48 @@ export default function StreamingScreen() {
   const socketRef = useRef<Socket | null>(null);
   const insets = useSafeAreaInsets();
 
+  // Keep the screen on while the app is mounted — prevents Android/iOS from
+  // sleeping the display and suspending the JS thread.
+  useKeepAwake();
+
+  // Start / stop the Android foreground service based on stream state
+  useEffect(() => {
+    if (status === "waiting" || status === "streaming") {
+      startBgService().catch(() => {});
+    }
+    return () => {
+      stopBgService().catch(() => {});
+    };
+  }, [status]);
+
   const makeOffer = useCallback(
     async (socket: Socket, stream: WebRTCMediaStream) => {
-      // Close any previous peer connection before creating a new one
+      // Close any stale connection before creating a fresh one
       pcRef.current?.close();
 
       const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
       pcRef.current = pc;
 
-      // Add video + audio tracks to the outbound stream
+      // Add all tracks — video + audio — so the viewer receives both
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
-      // Relay local ICE candidates to the receiver through the server
-      pc.addEventListener("icecandidate", (event) => {
-        const c = event.candidate;
-        if (!c) return;
-        const init: IceCandidateInit = {
-          candidate: c.candidate,
-          sdpMid: c.sdpMid,
-          sdpMLineIndex: c.sdpMLineIndex,
-        };
-        socket.emit("ice-candidate", { candidate: init });
+      // event-target-shim types are correct at runtime but TypeScript can't
+      // resolve them through the RTCPeerConnection class signature; cast once.
+      const _pc = pc as unknown as EventTarget;
+
+      _pc.addEventListener("icecandidate", (raw: Event) => {
+        const e = raw as unknown as { candidate: IceCandidateInit | null };
+        if (!e.candidate) return;
+        socket.emit("ice-candidate", {
+          candidate: {
+            candidate: e.candidate.candidate,
+            sdpMid: e.candidate.sdpMid,
+            sdpMLineIndex: e.candidate.sdpMLineIndex,
+          },
+        });
       });
 
-      // Track connection quality to update the status dot
-      pc.addEventListener("iceconnectionstatechange", () => {
+      _pc.addEventListener("iceconnectionstatechange", () => {
         switch (pc.iceConnectionState) {
           case "connected":
           case "completed":
@@ -69,6 +124,7 @@ export default function StreamingScreen() {
             break;
           case "failed":
           case "disconnected":
+            // Let auto-reconnect trigger a new offer when socket comes back
             setStatus("waiting");
             break;
         }
@@ -76,8 +132,6 @@ export default function StreamingScreen() {
 
       const offer = await pc.createOffer({});
       await pc.setLocalDescription(offer);
-
-      // localDescription is set after setLocalDescription resolves
       if (pc.localDescription) {
         socket.emit("offer", { sdp: pc.localDescription });
       }
@@ -89,7 +143,7 @@ export default function StreamingScreen() {
     let mounted = true;
 
     const init = async () => {
-      // Triggers the system camera + microphone permission dialog
+      // Triggers the system permission dialog for camera + microphone
       let stream: WebRTCMediaStream;
       try {
         stream = (await mediaDevices.getUserMedia({
@@ -99,12 +153,11 @@ export default function StreamingScreen() {
             height: { ideal: 720 },
             frameRate: { ideal: 30 },
           },
-          // Pass `true` — react-native-webrtc handles audio quality internally
-          audio: true,
+          audio: true, // react-native-webrtc applies echo cancellation natively
         })) as WebRTCMediaStream;
       } catch {
         if (mounted) {
-          setErrorMsg("Allow camera and microphone in Settings, then reopen.");
+          setErrorMsg("Open Settings and allow camera and microphone, then reopen Whisper.");
           setStatus("error");
         }
         return;
@@ -118,6 +171,7 @@ export default function StreamingScreen() {
       streamRef.current = stream;
       setStatus("waiting");
 
+      // Persistent socket — reconnects automatically after any drop
       const socket: Socket = io(`https://${DOMAIN}`, {
         path: "/api/socket.io",
         transports: ["polling", "websocket"],
@@ -128,44 +182,29 @@ export default function StreamingScreen() {
       });
       socketRef.current = socket;
 
-      const joinAsSender = () => {
-        socket.emit("join-as-sender");
-      };
+      const joinAsSender = () => socket.emit("join-as-sender");
       socket.on("connect", joinAsSender);
       socket.on("reconnect", joinAsSender);
 
-      // Viewer is ready — create WebRTC offer immediately
+      // Server signals that a viewer just connected — create a WebRTC offer
       socket.on("receiver-ready", () => {
         if (streamRef.current) makeOffer(socket, streamRef.current);
       });
 
-      socket.on(
-        "answer",
-        async ({ sdp }: { sdp: { type: RTCSdpType; sdp: string } }) => {
-          await pcRef.current?.setRemoteDescription(
-            new RTCSessionDescription(sdp)
-          );
-        }
-      );
+      socket.on("answer", async ({ sdp }: { sdp: { type: RTCSdpType; sdp: string } }) => {
+        await pcRef.current?.setRemoteDescription(new RTCSessionDescription(sdp));
+      });
 
-      socket.on(
-        "ice-candidate",
-        ({ candidate }: { candidate: IceCandidateInit }) => {
-          pcRef.current?.addIceCandidate(new RTCIceCandidate(candidate));
-        }
-      );
+      socket.on("ice-candidate", ({ candidate }: { candidate: IceCandidateInit }) => {
+        pcRef.current?.addIceCandidate(new RTCIceCandidate(candidate));
+      });
 
-      socket.on(
-        "stream-control",
-        ({ action }: { action: "stop" | "resume" }) => {
-          if (!streamRef.current) return;
-          const enable = action === "resume";
-          streamRef.current.getTracks().forEach((t) => {
-            t.enabled = enable;
-          });
-          setStatus(enable ? "streaming" : "paused");
-        }
-      );
+      socket.on("stream-control", ({ action }: { action: "stop" | "resume" }) => {
+        if (!streamRef.current) return;
+        const enable = action === "resume";
+        streamRef.current.getTracks().forEach((t) => { t.enabled = enable; });
+        setStatus(enable ? "streaming" : "paused");
+      });
 
       socket.on("disconnect", () => setStatus("waiting"));
     };
@@ -177,25 +216,22 @@ export default function StreamingScreen() {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       pcRef.current?.close();
       socketRef.current?.disconnect();
+      stopBgService().catch(() => {});
     };
   }, [makeOffer]);
 
   const dotColor =
-    status === "streaming"
-      ? "#22c55e"
-      : status === "paused"
-        ? "#f59e0b"
-        : status === "waiting"
-          ? "#818cf8"
-          : status === "error"
-            ? "#ef4444"
-            : "#374151";
+    status === "streaming" ? "#22c55e" :
+    status === "paused"    ? "#f59e0b" :
+    status === "waiting"   ? "#818cf8" :
+    status === "error"     ? "#ef4444" :
+                             "#374151";
 
   return (
     <View style={styles.container}>
       <StatusBar style="light" hidden />
 
-      {/* Minimal status dot in top-left — the only visible element */}
+      {/* Single status dot — only UI visible to the user */}
       <View style={[styles.dotWrap, { top: insets.top + 16 }]}>
         <View style={[styles.dot, { backgroundColor: dotColor }]} />
       </View>

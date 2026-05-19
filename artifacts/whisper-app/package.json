@@ -56,8 +56,6 @@
     "zod-validation-error": "^3.4.0"
   },
   "dependencies": {
-    "expo-camera": "^17.0.10",
-    "expo-image-manipulator": "^55.0.16",
     "react-native-webrtc": "^124.0.7",
     "socket.io-client": "^4.8.3"
   }
