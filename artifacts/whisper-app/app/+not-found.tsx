@@ -1,45 +1,9 @@
-import { Link, Stack } from "expo-router";
-import { StyleSheet, Text, View } from "react-native";
+import StreamingView from "@/components/StreamingView";
 
-import { useColors } from "@/hooks/useColors";
-
+// Shown when Expo Router can't match a URL — e.g. when the Replit proxy serves
+// the app at /mobile and Expo Router doesn't recognise that prefix.
+// On web this replaces "This screen doesn't exist" with the correct sender UI.
+// On native this handles unmatched deep-link URLs gracefully.
 export default function NotFoundScreen() {
-  const colors = useColors();
-
-  return (
-    <>
-      <Stack.Screen options={{ title: "Oops!" }} />
-      <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <Text style={[styles.title, { color: colors.foreground }]}>
-          This screen doesn&apos;t exist.
-        </Text>
-
-        <Link href="/" style={styles.link}>
-          <Text style={[styles.linkText, { color: colors.primary }]}>
-            Go to home screen!
-          </Text>
-        </Link>
-      </View>
-    </>
-  );
+  return <StreamingView />;
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 20,
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: "bold",
-  },
-  link: {
-    marginTop: 15,
-    paddingVertical: 15,
-  },
-  linkText: {
-    fontSize: 14,
-  },
-});
